@@ -57,7 +57,7 @@ public class ScreenService extends Service {
     private ImageReader reader;
     private Translator translator;
     private TextToSpeech tts;
-    private int width, height, density;
+    private int width, height, density, statusBar;
     private boolean translating = false;
     private boolean voiceMode = false;
     private boolean voiceShown = false;
@@ -76,6 +76,8 @@ public class ScreenService extends Service {
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         wm.getDefaultDisplay().getRealMetrics(m);
         width = m.widthPixels; height = m.heightPixels; density = m.densityDpi;
+        int resId = getResources().getIdentifier("status_bar_height", "dimen", "android");
+        statusBar = resId > 0 ? getResources().getDimensionPixelSize(resId) : dp(24);
         reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
         MediaProjectionManager mgr = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
         projection = mgr.getMediaProjection(code, data);
@@ -227,6 +229,25 @@ public class ScreenService extends Service {
         wm.addView(voiceBtn, voiceParams);
     }
 
+    private boolean isEnglish(String s) {
+        int latin = 0, other = 0;
+        for (char c : s.toCharArray()) {
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) latin++;
+            else if (Character.isLetterOrDigit(c)) other++;
+        }
+        if (latin < 3) return false;
+        return latin >= (latin + other) * 0.7f;
+    }
+
+    private String cleanEnglish(Text.TextBlock block) {
+        StringBuilder sb = new StringBuilder();
+        for (Text.Line line : block.getLines()) {
+            String s = line.getText().trim();
+            if (isEnglish(s)) sb.append(s).append(" ");
+        }
+        return sb.toString().trim();
+    }
+
     private void readLoop() {
         if (!voiceMode) return;
         if (!reading) {
@@ -240,11 +261,10 @@ public class ScreenService extends Service {
                  .addOnSuccessListener(t -> {
                      reading = false;
                      StringBuilder sb = new StringBuilder();
-                     for (Text.TextBlock block : t.getTextBlocks())
-                         for (Text.Line line : block.getLines()) {
-                             String s = line.getText().trim();
-                             if (s.matches(".*[A-Za-z]{2,}.*")) sb.append(s).append(" ");
-                         }
+                     for (Text.TextBlock block : t.getTextBlocks()) {
+                         String s = cleanEnglish(block);
+                         if (!s.isEmpty()) sb.append(s).append(" ");
+                     }
                      String en = sb.toString().trim().replaceAll("\\s+", " ");
                      if (en.length() >= 4 && !en.equalsIgnoreCase(lastSpoken)
                              && !lastSpoken.toLowerCase().contains(en.toLowerCase())) {
@@ -312,8 +332,10 @@ public class ScreenService extends Service {
          .addOnSuccessListener(t -> {
              List<Text.TextBlock> blocks = new ArrayList<>();
              for (Text.TextBlock block : t.getTextBlocks()) {
-                 String s = block.getText().trim();
-                 if (block.getBoundingBox() != null && s.matches("(?s).*[A-Za-z]{2,}.*"))
+                 Rect box = block.getBoundingBox();
+                 if (box != null && box.top > statusBar + dp(4)
+                         && box.height() > dp(10)
+                         && !cleanEnglish(block).isEmpty())
                      blocks.add(block);
              }
              if (blocks.isEmpty()) {
@@ -338,7 +360,7 @@ public class ScreenService extends Service {
         final int[] done = {0};
         for (Text.TextBlock block : blocks) {
             Rect box = block.getBoundingBox();
-            String en = block.getText().replace("\n", " ").trim();
+            String en = cleanEnglish(block);
             translator.translate(en)
               .addOnSuccessListener(ar -> {
                   if (overlay != null && ar != null && !ar.trim().isEmpty())
@@ -355,38 +377,37 @@ public class ScreenService extends Service {
     }
 
     private void addLabel(String ar, Rect box) {
-        int w = Math.min(box.width() + dp(12), width - dp(4));
-        int h = box.height() + dp(8);
+        int w = Math.min(box.width() + dp(16), width - dp(4));
+        int h = box.height() + dp(10);
 
         TextView tv = new TextView(this);
         tv.setText(ar);
         tv.setTextColor(Color.BLACK);
-        tv.setTypeface(Typeface.DEFAULT);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
         tv.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         tv.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_END);
         tv.setPadding(dp(6), dp(2), dp(6), dp(2));
         tv.setLineSpacing(0, 1.0f);
 
-        float size = 20f;
+        float size = 22f;
         tv.setTextSize(size);
         int wSpec = View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY);
         int hSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
         tv.measure(wSpec, hSpec);
-        while (size > 11f && tv.getMeasuredHeight() > h) {
+        while (size > 12f && tv.getMeasuredHeight() > h) {
             size -= 1f;
             tv.setTextSize(size);
             tv.measure(wSpec, hSpec);
         }
 
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.argb(245, 255, 255, 255));
+        bg.setColor(Color.WHITE);
         bg.setCornerRadius(dp(4));
-        bg.setStroke(dp(1), Color.argb(90, 0, 0, 0));
         tv.setBackground(bg);
 
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, h);
-        lp.leftMargin = Math.max(0, Math.min(box.left - dp(6), width - w));
-        lp.topMargin = Math.max(0, box.top - dp(4));
+        lp.leftMargin = Math.max(0, Math.min(box.left - dp(8), width - w));
+        lp.topMargin = Math.max(0, box.top - statusBar - dp(5));
         overlay.addView(tv, lp);
     }
 
