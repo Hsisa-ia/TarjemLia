@@ -4,13 +4,12 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.display.DisplayManager;
@@ -28,9 +27,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
-import android.widget.Button;
-import android.widget.LinearLayout;
-import android.widget.ScrollView;
+import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -39,202 +36,231 @@ import com.google.mlkit.nl.translate.Translation;
 import com.google.mlkit.nl.translate.Translator;
 import com.google.mlkit.nl.translate.TranslatorOptions;
 import com.google.mlkit.vision.common.InputImage;
+import com.google.mlkit.vision.text.Text;
 import com.google.mlkit.vision.text.TextRecognition;
 import com.google.mlkit.vision.text.TextRecognizer;
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
 
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
 
 public class ScreenService extends Service {
     private WindowManager wm;
     private TextView floatBtn;
-    private LinearLayout panel;
+    private FrameLayout overlay;
+    private WindowManager.LayoutParams floatParams;
     private MediaProjection projection;
     private VirtualDisplay display;
     private ImageReader reader;
-    private int width,height,density;
-    private String lastArabic="";
-    private final Handler handler=new Handler(Looper.getMainLooper());
+    private Translator translator;
+    private int width, height, density;
+    private boolean translating = false;
+    private final Handler handler = new Handler(Looper.getMainLooper());
 
-    public IBinder onBind(Intent i){return null;}
-    private int dp(int v){return (int)(v*getResources().getDisplayMetrics().density);}
-    private GradientDrawable bg(String c,int r){
-        GradientDrawable g=new GradientDrawable();
-        g.setColor(Color.parseColor(c));g.setCornerRadius(dp(r));return g;
-    }
+    public IBinder onBind(Intent i) { return null; }
+    private int dp(int v) { return (int)(v * getResources().getDisplayMetrics().density); }
 
-    public int onStartCommand(Intent intent,int flags,int id){
+    public int onStartCommand(Intent intent, int flags, int id) {
         createNotification();
-        int code=intent.getIntExtra("resultCode",0);
-        Intent data=intent.getParcelableExtra("data");
-        DisplayMetrics m=new DisplayMetrics();
-        wm=(WindowManager)getSystemService(WINDOW_SERVICE);
+        int code = intent.getIntExtra("resultCode", 0);
+        Intent data = intent.getParcelableExtra("data");
+        DisplayMetrics m = new DisplayMetrics();
+        wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         wm.getDefaultDisplay().getRealMetrics(m);
-        width=m.widthPixels;height=m.heightPixels;density=m.densityDpi;
-        reader=ImageReader.newInstance(width,height,PixelFormat.RGBA_8888,2);
-        MediaProjectionManager mgr=(MediaProjectionManager)getSystemService(MEDIA_PROJECTION_SERVICE);
-        projection=mgr.getMediaProjection(code,data);
-        projection.registerCallback(new MediaProjection.Callback(){
-            public void onStop(){stopSelf();}
-        },handler);
-        display=projection.createVirtualDisplay("Hsisa",width,height,density,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,reader.getSurface(),null,handler);
+        width = m.widthPixels; height = m.heightPixels; density = m.densityDpi;
+        reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
+        MediaProjectionManager mgr = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
+        projection = mgr.getMediaProjection(code, data);
+        projection.registerCallback(new MediaProjection.Callback() {
+            public void onStop() { stopSelf(); }
+        }, handler);
+        display = projection.createVirtualDisplay("Hsisa", width, height, density,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, handler);
+        TranslatorOptions o = new TranslatorOptions.Builder()
+            .setSourceLanguage(TranslateLanguage.ENGLISH)
+            .setTargetLanguage(TranslateLanguage.ARABIC).build();
+        translator = Translation.getClient(o);
         showFloat();
         return START_NOT_STICKY;
     }
 
-    private void createNotification(){
-        NotificationManager n=(NotificationManager)getSystemService(NOTIFICATION_SERVICE);
-        if(Build.VERSION.SDK_INT>=26)
-            n.createNotificationChannel(new NotificationChannel("tarjem","Hsisa Tarjama",NotificationManager.IMPORTANCE_LOW));
-        Notification notif=new Notification.Builder(this,"tarjem")
+    private void createNotification() {
+        NotificationManager n = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (Build.VERSION.SDK_INT >= 26)
+            n.createNotificationChannel(new NotificationChannel("tarjem", "Hsisa Tarjama", NotificationManager.IMPORTANCE_LOW));
+        Notification notif = new Notification.Builder(this, "tarjem")
             .setContentTitle("Hsisa Tarjama خدام")
             .setContentText("برك على 🌐 باش تترجم الشاشة")
             .setSmallIcon(android.R.drawable.ic_dialog_info).build();
-        if(Build.VERSION.SDK_INT>=29)
-            startForeground(1,notif,ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
-        else startForeground(1,notif);
+        if (Build.VERSION.SDK_INT >= 29)
+            startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+        else startForeground(1, notif);
     }
 
-    private WindowManager.LayoutParams params(int w,int h){
-        int type=Build.VERSION.SDK_INT>=26?
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY:
+    private WindowManager.LayoutParams params(int w, int h, boolean touchable) {
+        int type = Build.VERSION.SDK_INT >= 26 ?
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY :
             WindowManager.LayoutParams.TYPE_PHONE;
-        return new WindowManager.LayoutParams(w,h,type,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,PixelFormat.TRANSLUCENT);
+        int f = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+        if (!touchable) f |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        return new WindowManager.LayoutParams(w, h, type, f, PixelFormat.TRANSLUCENT);
     }
 
-    private void showFloat(){
-        floatBtn=new TextView(this);
-        floatBtn.setText("🌐");floatBtn.setTextSize(28);
+    private void showFloat() {
+        floatBtn = new TextView(this);
+        floatBtn.setText("🌐"); floatBtn.setTextSize(28);
         floatBtn.setGravity(Gravity.CENTER);
-        GradientDrawable c=new GradientDrawable();
+        GradientDrawable c = new GradientDrawable();
         c.setShape(GradientDrawable.OVAL);
-        c.setColors(new int[]{Color.parseColor("#42A5F5"),Color.parseColor("#1565C0")});
-        c.setStroke(dp(3),Color.WHITE);
+        c.setColors(new int[]{Color.parseColor("#FFB300"), Color.parseColor("#F4511E")});
+        c.setStroke(dp(3), Color.WHITE);
         floatBtn.setBackground(c);
-        WindowManager.LayoutParams p=params(dp(64),dp(64));
-        p.gravity=Gravity.TOP|Gravity.START;p.x=dp(12);p.y=dp(220);
-        floatBtn.setOnTouchListener(new View.OnTouchListener(){
-            int sx,sy;float tx,ty;long down;
-            public boolean onTouch(View v,MotionEvent e){
-                if(e.getAction()==MotionEvent.ACTION_DOWN){
-                    sx=p.x;sy=p.y;tx=e.getRawX();ty=e.getRawY();
-                    down=System.currentTimeMillis();return true;
+        floatParams = params(dp(60), dp(60), true);
+        floatParams.gravity = Gravity.TOP | Gravity.START;
+        floatParams.x = dp(10); floatParams.y = dp(220);
+        floatBtn.setOnTouchListener(new View.OnTouchListener() {
+            int sx, sy; float tx, ty; long down;
+            public boolean onTouch(View v, MotionEvent e) {
+                if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                    sx = floatParams.x; sy = floatParams.y;
+                    tx = e.getRawX(); ty = e.getRawY();
+                    down = System.currentTimeMillis(); return true;
                 }
-                if(e.getAction()==MotionEvent.ACTION_MOVE){
-                    p.x=sx+(int)(e.getRawX()-tx);
-                    p.y=sy+(int)(e.getRawY()-ty);
-                    wm.updateViewLayout(floatBtn,p);return true;
+                if (e.getAction() == MotionEvent.ACTION_MOVE) {
+                    floatParams.x = sx + (int)(e.getRawX() - tx);
+                    floatParams.y = sy + (int)(e.getRawY() - ty);
+                    wm.updateViewLayout(floatBtn, floatParams); return true;
                 }
-                if(e.getAction()==MotionEvent.ACTION_UP){
-                    long t=System.currentTimeMillis()-down;
-                    float dx=Math.abs(e.getRawX()-tx),dy=Math.abs(e.getRawY()-ty);
-                    if(dx<12&&dy<12){
-                        if(t>600) stopSelf(); else capture();
+                if (e.getAction() == MotionEvent.ACTION_UP) {
+                    long t = System.currentTimeMillis() - down;
+                    float dx = Math.abs(e.getRawX() - tx), dy = Math.abs(e.getRawY() - ty);
+                    if (dx < 12 && dy < 12) {
+                        if (t > 600) stopSelf();
+                        else if (overlay != null) hideOverlay();
+                        else if (!translating) capture();
                     }
                     return true;
                 }
                 return false;
             }
         });
-        wm.addView(floatBtn,p);
+        wm.addView(floatBtn, floatParams);
     }
 
-    private void capture(){
+    private void bringFloatFront() {
+        try { wm.removeView(floatBtn); } catch (Exception ignored) {}
+        wm.addView(floatBtn, floatParams);
+    }
+
+    private void hideOverlay() {
+        if (overlay != null) {
+            try { wm.removeView(overlay); } catch (Exception ignored) {}
+            overlay = null;
+        }
+    }
+
+    private void capture() {
+        translating = true;
         floatBtn.setVisibility(View.GONE);
-        if(panel!=null)panel.setVisibility(View.GONE);
-        handler.postDelayed(()->{
-            Bitmap b=grab();
+        handler.postDelayed(() -> {
+            Bitmap b = grab();
             floatBtn.setVisibility(View.VISIBLE);
-            if(b==null)showPanel("ما قدرتش نصوّر الشاشة، عاود برك","");
-            else recognize(b);
-        },400);
+            if (b == null) {
+                translating = false;
+                Toast.makeText(this, "ما قدرتش نصوّر الشاشة، عاود برك", Toast.LENGTH_SHORT).show();
+            } else recognize(b);
+        }, 400);
     }
 
-    private Bitmap grab(){
-        Image img=reader.acquireLatestImage();
-        if(img==null)return null;
-        try{
-            Image.Plane pl=img.getPlanes()[0];
-            ByteBuffer buf=pl.getBuffer();
-            int ps=pl.getPixelStride(),rs=pl.getRowStride();
-            int pad=rs-ps*width;
-            Bitmap b=Bitmap.createBitmap(width+pad/ps,height,Bitmap.Config.ARGB_8888);
+    private Bitmap grab() {
+        Image img = reader.acquireLatestImage();
+        if (img == null) return null;
+        try {
+            Image.Plane pl = img.getPlanes()[0];
+            ByteBuffer buf = pl.getBuffer();
+            int ps = pl.getPixelStride(), rs = pl.getRowStride();
+            int pad = rs - ps * width;
+            Bitmap b = Bitmap.createBitmap(width + pad / ps, height, Bitmap.Config.ARGB_8888);
             b.copyPixelsFromBuffer(buf);
-            return Bitmap.createBitmap(b,0,0,width,height);
-        }catch(Exception e){return null;}
-        finally{img.close();}
+            return Bitmap.createBitmap(b, 0, 0, width, height);
+        } catch (Exception e) { return null; }
+        finally { img.close(); }
     }
 
-    private void recognize(Bitmap b){
-        showPanel("كنقرا الشاشة...","");
-        TextRecognizer r=TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
-        r.process(InputImage.fromBitmap(b,0))
-         .addOnSuccessListener(t->{
-             String en=t.getText().trim();
-             if(en.isEmpty())showPanel("ما لقيت حتى نص انجليزي في الشاشة","");
-             else translate(en);
+    private void recognize(Bitmap b) {
+        TextRecognizer r = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
+        r.process(InputImage.fromBitmap(b, 0))
+         .addOnSuccessListener(t -> {
+             List<Text.Line> lines = new ArrayList<>();
+             for (Text.TextBlock block : t.getTextBlocks())
+                 for (Text.Line line : block.getLines()) {
+                     String s = line.getText().trim();
+                     if (line.getBoundingBox() != null && s.matches(".*[A-Za-z].*"))
+                         lines.add(line);
+                 }
+             if (lines.isEmpty()) {
+                 translating = false;
+                 Toast.makeText(this, "ما لقيت حتى نص انجليزي", Toast.LENGTH_SHORT).show();
+             } else showTranslations(lines);
          })
-         .addOnFailureListener(e->showPanel("وقع مشكل في قراية الشاشة",""));
+         .addOnFailureListener(e -> {
+             translating = false;
+             Toast.makeText(this, "وقع مشكل في قراية الشاشة", Toast.LENGTH_SHORT).show();
+         });
     }
 
-    private void translate(String en){
-        TranslatorOptions o=new TranslatorOptions.Builder()
-            .setSourceLanguage(TranslateLanguage.ENGLISH)
-            .setTargetLanguage(TranslateLanguage.ARABIC).build();
-        Translator tr=Translation.getClient(o);
-        tr.translate(en)
-          .addOnSuccessListener(ar->{lastArabic=ar;showPanel(ar,en);})
-          .addOnFailureListener(e->showPanel("الترجمة ما خداماش، نزّل اللغة من التطبيق أولا",""));
+    private void showTranslations(List<Text.Line> lines) {
+        hideOverlay();
+        overlay = new FrameLayout(this);
+        WindowManager.LayoutParams p = params(-1, -1, false);
+        p.gravity = Gravity.TOP | Gravity.START;
+        wm.addView(overlay, p);
+        bringFloatFront();
+
+        final int[] done = {0};
+        for (Text.Line line : lines) {
+            Rect box = line.getBoundingBox();
+            translator.translate(line.getText().trim())
+              .addOnSuccessListener(ar -> {
+                  if (overlay != null && ar != null && !ar.trim().isEmpty())
+                      addLabel(ar.trim(), box);
+                  if (++done[0] == lines.size()) translating = false;
+              })
+              .addOnFailureListener(e -> {
+                  if (++done[0] == lines.size()) {
+                      translating = false;
+                      Toast.makeText(this, "الترجمة ما خداماش، نزّل اللغة من التطبيق أولا", Toast.LENGTH_LONG).show();
+                  }
+              });
+        }
     }
 
-    private void showPanel(String main,String original){
-        if(panel!=null)try{wm.removeView(panel);}catch(Exception ignored){}
-        panel=new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackground(bg("#FFFFFF",24));
-        panel.setPadding(dp(20),dp(16),dp(20),dp(16));
-
-        TextView head=new TextView(this);
-        head.setText("🌐 Hsisa Tarjama   🇬🇧 ⇄ العربية");
-        head.setTextSize(16);head.setTypeface(Typeface.DEFAULT_BOLD);
-        head.setTextColor(Color.parseColor("#0B2A5B"));
-        panel.addView(head);
-
-        TextView text=new TextView(this);
-        text.setText("\n"+main+(original.isEmpty()?"":"\n\n---\n"+original));
-        text.setTextSize(18);text.setTextColor(Color.parseColor("#111827"));
-        ScrollView sc=new ScrollView(this);sc.addView(text);
-        panel.addView(sc,new LinearLayout.LayoutParams(-1,height/2));
-
-        LinearLayout row=new LinearLayout(this);
-        Button copy=new Button(this);
-        copy.setText("📋 نسخ");copy.setAllCaps(false);
-        copy.setTextColor(Color.WHITE);copy.setBackground(bg("#1565C0",14));
-        copy.setOnClickListener(v->{
-            ClipboardManager cm=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
-            cm.setPrimaryClip(ClipData.newPlainText("tarjama",lastArabic));
-            Toast.makeText(this,"تنسخات ✅",Toast.LENGTH_SHORT).show();
-        });
-        Button close=new Button(this);
-        close.setText("سد ✕");close.setAllCaps(false);
-        close.setBackground(bg("#EEF2F7",14));
-        close.setOnClickListener(v->panel.setVisibility(View.GONE));
-        row.addView(copy,new LinearLayout.LayoutParams(0,-2,1));
-        row.addView(close,new LinearLayout.LayoutParams(0,-2,1));
-        panel.addView(row);
-
-        WindowManager.LayoutParams p=params(-1,-2);
-        p.gravity=Gravity.BOTTOM;p.x=dp(10);p.y=dp(10);
-        wm.addView(panel,p);
+    private void addLabel(String ar, Rect box) {
+        TextView tv = new TextView(this);
+        tv.setText(ar);
+        tv.setTextColor(Color.BLACK);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setGravity(Gravity.CENTER);
+        float size = (box.height() / getResources().getDisplayMetrics().density) * 0.72f;
+        tv.setTextSize(Math.max(10f, Math.min(30f, size)));
+        tv.setPadding(dp(4), dp(1), dp(4), dp(1));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.argb(235, 255, 255, 255));
+        bg.setCornerRadius(dp(4));
+        tv.setBackground(bg);
+        int w = Math.max(box.width() + dp(10), dp(44));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, -2);
+        lp.leftMargin = Math.max(0, Math.min(box.left - dp(5), width - w));
+        lp.topMargin = Math.max(0, box.top - dp(2));
+        overlay.addView(tv, lp);
     }
 
-    public void onDestroy(){
+    public void onDestroy() {
         super.onDestroy();
-        try{if(floatBtn!=null)wm.removeView(floatBtn);}catch(Exception ignored){}
-        try{if(panel!=null)wm.removeView(panel);}catch(Exception ignored){}
-        if(display!=null)display.release();
-        if(projection!=null)projection.stop();
+        hideOverlay();
+        try { if (floatBtn != null) wm.removeView(floatBtn); } catch (Exception ignored) {}
+        if (display != null) display.release();
+        if (projection != null) projection.stop();
     }
 }
