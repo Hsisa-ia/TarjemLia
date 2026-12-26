@@ -60,6 +60,7 @@ public class ScreenService extends Service {
     private int width, height, density;
     private boolean translating = false;
     private boolean voiceMode = false;
+    private boolean voiceShown = false;
     private boolean reading = false;
     private String lastSpoken = "";
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -116,7 +117,7 @@ public class ScreenService extends Service {
             n.createNotificationChannel(new NotificationChannel("tarjem", "Hsisa Tarjama", NotificationManager.IMPORTANCE_LOW));
         Notification notif = new Notification.Builder(this, "tarjem")
             .setContentTitle("Hsisa Tarjama خدام")
-            .setContentText("🌐 للترجمة، 🔊 للقراية بالعربية")
+            .setContentText("🌐 للترجمة، بقى ضاغط عليه باش يبان 🔊")
             .setSmallIcon(android.R.drawable.ic_dialog_info).build();
         if (Build.VERSION.SDK_INT >= 29)
             startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
@@ -140,6 +141,23 @@ public class ScreenService extends Service {
         return c;
     }
 
+    private void toggleVoiceBtn() {
+        voiceShown = !voiceShown;
+        if (voiceShown) {
+            voiceParams.x = floatParams.x;
+            voiceParams.y = floatParams.y + dp(68);
+            voiceBtn.setVisibility(View.VISIBLE);
+            wm.updateViewLayout(voiceBtn, voiceParams);
+            Toast.makeText(this, "بان زر الصوت 🔊 برك عليه باش يهضر", Toast.LENGTH_SHORT).show();
+        } else {
+            voiceBtn.setVisibility(View.GONE);
+            voiceMode = false;
+            voiceBtn.setBackground(circle("#78909C", "#37474F"));
+            if (tts != null) tts.stop();
+            Toast.makeText(this, "تخبى زر الصوت، الترجمة بوحدها", Toast.LENGTH_SHORT).show();
+        }
+    }
+
     private void showFloat() {
         floatBtn = new TextView(this);
         floatBtn.setText("🌐"); floatBtn.setTextSize(28);
@@ -160,16 +178,18 @@ public class ScreenService extends Service {
                     floatParams.x = sx + (int)(e.getRawX() - tx);
                     floatParams.y = sy + (int)(e.getRawY() - ty);
                     wm.updateViewLayout(floatBtn, floatParams);
-                    voiceParams.x = floatParams.x;
-                    voiceParams.y = floatParams.y + dp(68);
-                    wm.updateViewLayout(voiceBtn, voiceParams);
+                    if (voiceShown) {
+                        voiceParams.x = floatParams.x;
+                        voiceParams.y = floatParams.y + dp(68);
+                        wm.updateViewLayout(voiceBtn, voiceParams);
+                    }
                     return true;
                 }
                 if (e.getAction() == MotionEvent.ACTION_UP) {
                     long t = System.currentTimeMillis() - down;
                     float dx = Math.abs(e.getRawX() - tx), dy = Math.abs(e.getRawY() - ty);
                     if (dx < 12 && dy < 12) {
-                        if (t > 600) stopSelf();
+                        if (t > 600) toggleVoiceBtn();
                         else if (overlay != null) hideOverlay();
                         else if (!translating) capture();
                     }
@@ -186,6 +206,7 @@ public class ScreenService extends Service {
         voiceBtn.setText("🔊"); voiceBtn.setTextSize(24);
         voiceBtn.setGravity(Gravity.CENTER);
         voiceBtn.setBackground(circle("#78909C", "#37474F"));
+        voiceBtn.setVisibility(View.GONE);
         voiceParams = params(dp(60), dp(60), true);
         voiceParams.gravity = Gravity.TOP | Gravity.START;
         voiceParams.x = dp(10); voiceParams.y = dp(288);
@@ -199,9 +220,10 @@ public class ScreenService extends Service {
             } else {
                 voiceBtn.setBackground(circle("#78909C", "#37474F"));
                 if (tts != null) tts.stop();
-                Toast.makeText(this, "القراية وقفات", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "القراية وقفات، الترجمة بوحدها خدامة", Toast.LENGTH_SHORT).show();
             }
         });
+        voiceBtn.setOnLongClickListener(v -> { stopSelf(); return true; });
         wm.addView(voiceBtn, voiceParams);
     }
 
@@ -261,7 +283,7 @@ public class ScreenService extends Service {
         handler.postDelayed(() -> {
             Bitmap b = grab();
             floatBtn.setVisibility(View.VISIBLE);
-            voiceBtn.setVisibility(View.VISIBLE);
+            if (voiceShown) voiceBtn.setVisibility(View.VISIBLE);
             if (b == null) {
                 translating = false;
                 Toast.makeText(this, "ما قدرتش نصوّر الشاشة، عاود برك", Toast.LENGTH_SHORT).show();
@@ -333,29 +355,28 @@ public class ScreenService extends Service {
     }
 
     private void addLabel(String ar, Rect box) {
+        int w = Math.min(box.width() + dp(20), width - dp(4));
+
         TextView tv = new TextView(this);
         tv.setText(ar);
         tv.setTextColor(Color.BLACK);
         tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setGravity(Gravity.CENTER);
-        float size = (box.height() / getResources().getDisplayMetrics().density) * 0.95f;
-        size = Math.max(16f, Math.min(34f, size));
-        tv.setTextSize(size);
+        tv.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        tv.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_END);
         tv.setPadding(dp(6), dp(2), dp(6), dp(2));
+        tv.setLineSpacing(0, 1.05f);
+
+        float size = (box.height() / getResources().getDisplayMetrics().density) * 0.90f;
+        size = Math.max(15f, Math.min(30f, size));
+        tv.setTextSize(size);
+
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.WHITE);
+        bg.setColor(Color.argb(175, 255, 255, 255));
         bg.setCornerRadius(dp(4));
         tv.setBackground(bg);
 
-        float textW = tv.getPaint().measureText(ar) + dp(16);
-        int w = (int) Math.max(box.width() + dp(14), textW);
-        w = Math.min(w, width - dp(8));
-        int lines = Math.max(1, (int) Math.ceil(textW / w));
-        int lineH = (int) (size * getResources().getDisplayMetrics().scaledDensity * 1.35f);
-        int h = Math.max(box.height() + dp(8), lines * lineH + dp(6));
-
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, h);
-        lp.leftMargin = Math.max(0, Math.min(box.left - dp(7), width - w));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, -2);
+        lp.leftMargin = Math.max(0, Math.min(box.left - dp(10), width - w));
         lp.topMargin = Math.max(0, box.top - dp(4));
         overlay.addView(tv, lp);
     }
