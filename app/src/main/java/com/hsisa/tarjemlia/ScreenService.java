@@ -333,7 +333,7 @@ public class ScreenService extends Service {
              List<Text.TextBlock> blocks = new ArrayList<>();
              for (Text.TextBlock block : t.getTextBlocks()) {
                  Rect box = block.getBoundingBox();
-                 if (box != null && box.top > statusBar + dp(4)
+                 if (box != null && box.centerY() > Math.max(statusBar, dp(40))
                          && box.height() > dp(10)
                          && !cleanEnglish(block).isEmpty())
                      blocks.add(block);
@@ -351,51 +351,63 @@ public class ScreenService extends Service {
 
     private void showTranslations(List<Text.TextBlock> blocks) {
         hideOverlay();
-        overlay = new FrameLayout(this);
-        WindowManager.LayoutParams p = params(-1, -1, false);
+        final FrameLayout layer = new FrameLayout(this);
+        overlay = layer;
+
+        // overlay قابل للمس: باش يبان أبيض كامل (Android 12+ كيرد اللي ما كيتلمسش شفاف)
+        WindowManager.LayoutParams p = params(-1, -1, true);
+        p.flags |= WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                 | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+        if (Build.VERSION.SDK_INT >= 28)
+            p.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         p.gravity = Gravity.TOP | Gravity.START;
-        wm.addView(overlay, p);
+        layer.setOnClickListener(v -> hideOverlay());
+        wm.addView(layer, p);
         bringFloatFront();
 
-        final int[] done = {0};
-        for (Text.TextBlock block : blocks) {
-            Rect box = block.getBoundingBox();
-            String en = cleanEnglish(block);
-            translator.translate(en)
-              .addOnSuccessListener(ar -> {
-                  if (overlay != null && ar != null && !ar.trim().isEmpty())
-                      addLabel(ar.trim(), box);
-                  if (++done[0] == blocks.size()) translating = false;
-              })
-              .addOnFailureListener(e -> {
-                  if (++done[0] == blocks.size()) {
-                      translating = false;
-                      Toast.makeText(this, "الترجمة ما خداماش، نزّل اللغة من التطبيق أولا", Toast.LENGTH_LONG).show();
-                  }
-              });
-        }
+        // نتسناو حتى يترسم overlay ونعرفو البلاصة الحقيقية ديالو فالشاشة
+        layer.post(() -> {
+            final int[] origin = new int[2];
+            layer.getLocationOnScreen(origin);
+            final int[] done = {0};
+            for (Text.TextBlock block : blocks) {
+                Rect box = block.getBoundingBox();
+                translator.translate(cleanEnglish(block))
+                  .addOnSuccessListener(ar -> {
+                      if (overlay == layer && ar != null && !ar.trim().isEmpty())
+                          addLabel(ar.trim(), box, origin);
+                      if (++done[0] == blocks.size()) translating = false;
+                  })
+                  .addOnFailureListener(e -> {
+                      if (++done[0] == blocks.size()) {
+                          translating = false;
+                          Toast.makeText(this, "الترجمة ما خداماش، نزّل اللغة من التطبيق أولا", Toast.LENGTH_LONG).show();
+                      }
+                  });
+            }
+        });
     }
 
-    private void addLabel(String ar, Rect box) {
-        int w = Math.min(box.width() + dp(16), width - dp(4));
-        int h = box.height() + dp(10);
+    private void addLabel(String ar, Rect box, int[] origin) {
+        int w = Math.min(box.width() + dp(8), width);
+        int h = box.height() + dp(6);
 
         TextView tv = new TextView(this);
         tv.setText(ar);
         tv.setTextColor(Color.BLACK);
         tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        tv.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_END);
-        tv.setPadding(dp(6), dp(2), dp(6), dp(2));
-        tv.setLineSpacing(0, 1.0f);
+        tv.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        tv.setIncludeFontPadding(false);
+        tv.setPadding(dp(3), 0, dp(3), 0);
 
-        float size = 22f;
+        float size = 20f;
         tv.setTextSize(size);
         int wSpec = View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY);
         int hSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
         tv.measure(wSpec, hSpec);
-        while (size > 12f && tv.getMeasuredHeight() > h) {
-            size -= 1f;
+        while (size > 8f && tv.getMeasuredHeight() > h) {
+            size -= 0.5f;
             tv.setTextSize(size);
             tv.measure(wSpec, hSpec);
         }
@@ -406,8 +418,9 @@ public class ScreenService extends Service {
         tv.setBackground(bg);
 
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, h);
-        lp.leftMargin = Math.max(0, Math.min(box.left - dp(8), width - w));
-        lp.topMargin = Math.max(0, box.top - statusBar - dp(5));
+        lp.gravity = Gravity.TOP | Gravity.LEFT;
+        lp.leftMargin = Math.max(0, Math.min(box.left - dp(4), width - w)) - origin[0];
+        lp.topMargin = box.top - dp(3) - origin[1];
         overlay.addView(tv, lp);
     }
 
