@@ -22,6 +22,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.speech.tts.TextToSpeech;
 import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -44,18 +45,23 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 public class ScreenService extends Service {
     private WindowManager wm;
-    private TextView floatBtn;
+    private TextView floatBtn, voiceBtn;
     private FrameLayout overlay;
-    private WindowManager.LayoutParams floatParams;
+    private WindowManager.LayoutParams floatParams, voiceParams;
     private MediaProjection projection;
     private VirtualDisplay display;
     private ImageReader reader;
     private Translator translator;
+    private TextToSpeech tts;
     private int width, height, density;
     private boolean translating = false;
+    private boolean voiceMode = false;
+    private boolean reading = false;
+    private String lastSpoken = "";
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     public IBinder onBind(Intent i) { return null; }
@@ -81,7 +87,26 @@ public class ScreenService extends Service {
             .setSourceLanguage(TranslateLanguage.ENGLISH)
             .setTargetLanguage(TranslateLanguage.ARABIC).build();
         translator = Translation.getClient(o);
+        tts = new TextToSpeech(this, status -> {
+            if (status == TextToSpeech.SUCCESS) {
+                android.speech.tts.Voice best = null;
+                for (android.speech.tts.Voice v : tts.getVoices()) {
+                    if (v.getLocale().getLanguage().equals("ar")
+                            && !v.isNetworkConnectionRequired()) {
+                        if (best == null || v.getQuality() > best.getQuality()) best = v;
+                    }
+                }
+                if (best != null) tts.setVoice(best);
+                else {
+                    int r = tts.setLanguage(new Locale("ar"));
+                    if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED)
+                        Toast.makeText(this, "خاصك تنزّل الصوت العربي من إعدادات التيليفون", Toast.LENGTH_LONG).show();
+                }
+                tts.setSpeechRate(0.95f);
+            }
+        }, "com.google.android.tts");
         showFloat();
+        showVoiceBtn();
         return START_NOT_STICKY;
     }
 
@@ -91,7 +116,7 @@ public class ScreenService extends Service {
             n.createNotificationChannel(new NotificationChannel("tarjem", "Hsisa Tarjama", NotificationManager.IMPORTANCE_LOW));
         Notification notif = new Notification.Builder(this, "tarjem")
             .setContentTitle("Hsisa Tarjama خدام")
-            .setContentText("برك على 🌐 باش تترجم الشاشة")
+            .setContentText("🌐 للترجمة، 🔊 للقراية بالعربية")
             .setSmallIcon(android.R.drawable.ic_dialog_info).build();
         if (Build.VERSION.SDK_INT >= 29)
             startForeground(1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
@@ -107,15 +132,19 @@ public class ScreenService extends Service {
         return new WindowManager.LayoutParams(w, h, type, f, PixelFormat.TRANSLUCENT);
     }
 
+    private GradientDrawable circle(String c1, String c2) {
+        GradientDrawable c = new GradientDrawable();
+        c.setShape(GradientDrawable.OVAL);
+        c.setColors(new int[]{Color.parseColor(c1), Color.parseColor(c2)});
+        c.setStroke(dp(3), Color.WHITE);
+        return c;
+    }
+
     private void showFloat() {
         floatBtn = new TextView(this);
         floatBtn.setText("🌐"); floatBtn.setTextSize(28);
         floatBtn.setGravity(Gravity.CENTER);
-        GradientDrawable c = new GradientDrawable();
-        c.setShape(GradientDrawable.OVAL);
-        c.setColors(new int[]{Color.parseColor("#FFB300"), Color.parseColor("#F4511E")});
-        c.setStroke(dp(3), Color.WHITE);
-        floatBtn.setBackground(c);
+        floatBtn.setBackground(circle("#FFB300", "#F4511E"));
         floatParams = params(dp(60), dp(60), true);
         floatParams.gravity = Gravity.TOP | Gravity.START;
         floatParams.x = dp(10); floatParams.y = dp(220);
@@ -130,7 +159,11 @@ public class ScreenService extends Service {
                 if (e.getAction() == MotionEvent.ACTION_MOVE) {
                     floatParams.x = sx + (int)(e.getRawX() - tx);
                     floatParams.y = sy + (int)(e.getRawY() - ty);
-                    wm.updateViewLayout(floatBtn, floatParams); return true;
+                    wm.updateViewLayout(floatBtn, floatParams);
+                    voiceParams.x = floatParams.x;
+                    voiceParams.y = floatParams.y + dp(68);
+                    wm.updateViewLayout(voiceBtn, voiceParams);
+                    return true;
                 }
                 if (e.getAction() == MotionEvent.ACTION_UP) {
                     long t = System.currentTimeMillis() - down;
@@ -148,9 +181,70 @@ public class ScreenService extends Service {
         wm.addView(floatBtn, floatParams);
     }
 
+    private void showVoiceBtn() {
+        voiceBtn = new TextView(this);
+        voiceBtn.setText("🔊"); voiceBtn.setTextSize(24);
+        voiceBtn.setGravity(Gravity.CENTER);
+        voiceBtn.setBackground(circle("#78909C", "#37474F"));
+        voiceParams = params(dp(60), dp(60), true);
+        voiceParams.gravity = Gravity.TOP | Gravity.START;
+        voiceParams.x = dp(10); voiceParams.y = dp(288);
+        voiceBtn.setOnClickListener(v -> {
+            voiceMode = !voiceMode;
+            if (voiceMode) {
+                voiceBtn.setBackground(circle("#66BB6A", "#2E7D32"));
+                lastSpoken = "";
+                Toast.makeText(this, "القراية بالعربية بدات 🔊", Toast.LENGTH_SHORT).show();
+                handler.postDelayed(this::readLoop, 500);
+            } else {
+                voiceBtn.setBackground(circle("#78909C", "#37474F"));
+                if (tts != null) tts.stop();
+                Toast.makeText(this, "القراية وقفات", Toast.LENGTH_SHORT).show();
+            }
+        });
+        wm.addView(voiceBtn, voiceParams);
+    }
+
+    private void readLoop() {
+        if (!voiceMode) return;
+        if (!reading) {
+            Bitmap b = grab();
+            if (b != null) {
+                reading = true;
+                int top = (int)(height * 0.50f);
+                Bitmap crop = Bitmap.createBitmap(b, 0, top, width, height - top);
+                TextRecognizer r = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
+                r.process(InputImage.fromBitmap(crop, 0))
+                 .addOnSuccessListener(t -> {
+                     reading = false;
+                     StringBuilder sb = new StringBuilder();
+                     for (Text.TextBlock block : t.getTextBlocks())
+                         for (Text.Line line : block.getLines()) {
+                             String s = line.getText().trim();
+                             if (s.matches(".*[A-Za-z]{2,}.*")) sb.append(s).append(" ");
+                         }
+                     String en = sb.toString().trim().replaceAll("\\s+", " ");
+                     if (en.length() >= 4 && !en.equalsIgnoreCase(lastSpoken)
+                             && !lastSpoken.toLowerCase().contains(en.toLowerCase())) {
+                         lastSpoken = en;
+                         translator.translate(en)
+                           .addOnSuccessListener(ar -> {
+                               if (voiceMode && tts != null)
+                                   tts.speak(ar, TextToSpeech.QUEUE_ADD, null, "tarjama");
+                           });
+                     }
+                 })
+                 .addOnFailureListener(e -> reading = false);
+            }
+        }
+        handler.postDelayed(this::readLoop, 1500);
+    }
+
     private void bringFloatFront() {
         try { wm.removeView(floatBtn); } catch (Exception ignored) {}
         wm.addView(floatBtn, floatParams);
+        try { wm.removeView(voiceBtn); } catch (Exception ignored) {}
+        wm.addView(voiceBtn, voiceParams);
     }
 
     private void hideOverlay() {
@@ -163,9 +257,11 @@ public class ScreenService extends Service {
     private void capture() {
         translating = true;
         floatBtn.setVisibility(View.GONE);
+        voiceBtn.setVisibility(View.GONE);
         handler.postDelayed(() -> {
             Bitmap b = grab();
             floatBtn.setVisibility(View.VISIBLE);
+            voiceBtn.setVisibility(View.VISIBLE);
             if (b == null) {
                 translating = false;
                 Toast.makeText(this, "ما قدرتش نصوّر الشاشة، عاود برك", Toast.LENGTH_SHORT).show();
@@ -266,8 +362,11 @@ public class ScreenService extends Service {
 
     public void onDestroy() {
         super.onDestroy();
+        voiceMode = false;
         hideOverlay();
         try { if (floatBtn != null) wm.removeView(floatBtn); } catch (Exception ignored) {}
+        try { if (voiceBtn != null) wm.removeView(voiceBtn); } catch (Exception ignored) {}
+        if (tts != null) { tts.stop(); tts.shutdown(); }
         if (display != null) display.release();
         if (projection != null) projection.stop();
     }
