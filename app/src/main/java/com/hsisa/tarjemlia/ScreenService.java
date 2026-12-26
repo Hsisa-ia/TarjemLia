@@ -310,17 +310,16 @@ public class ScreenService extends Service {
         TextRecognizer r = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
         r.process(InputImage.fromBitmap(b, 0))
          .addOnSuccessListener(t -> {
-             List<Text.Line> lines = new ArrayList<>();
-             for (Text.TextBlock block : t.getTextBlocks())
-                 for (Text.Line line : block.getLines()) {
-                     String s = line.getText().trim();
-                     if (line.getBoundingBox() != null && s.matches(".*[A-Za-z].*"))
-                         lines.add(line);
-                 }
-             if (lines.isEmpty()) {
+             List<Text.TextBlock> blocks = new ArrayList<>();
+             for (Text.TextBlock block : t.getTextBlocks()) {
+                 String s = block.getText().trim();
+                 if (block.getBoundingBox() != null && s.matches("(?s).*[A-Za-z]{2,}.*"))
+                     blocks.add(block);
+             }
+             if (blocks.isEmpty()) {
                  translating = false;
                  Toast.makeText(this, "ما لقيت حتى نص انجليزي", Toast.LENGTH_SHORT).show();
-             } else showTranslations(lines);
+             } else showTranslations(blocks);
          })
          .addOnFailureListener(e -> {
              translating = false;
@@ -328,7 +327,7 @@ public class ScreenService extends Service {
          });
     }
 
-    private void showTranslations(List<Text.Line> lines) {
+    private void showTranslations(List<Text.TextBlock> blocks) {
         hideOverlay();
         overlay = new FrameLayout(this);
         WindowManager.LayoutParams p = params(-1, -1, false);
@@ -337,16 +336,17 @@ public class ScreenService extends Service {
         bringFloatFront();
 
         final int[] done = {0};
-        for (Text.Line line : lines) {
-            Rect box = line.getBoundingBox();
-            translator.translate(line.getText().trim())
+        for (Text.TextBlock block : blocks) {
+            Rect box = block.getBoundingBox();
+            String en = block.getText().replace("\n", " ").trim();
+            translator.translate(en)
               .addOnSuccessListener(ar -> {
                   if (overlay != null && ar != null && !ar.trim().isEmpty())
                       addLabel(ar.trim(), box);
-                  if (++done[0] == lines.size()) translating = false;
+                  if (++done[0] == blocks.size()) translating = false;
               })
               .addOnFailureListener(e -> {
-                  if (++done[0] == lines.size()) {
+                  if (++done[0] == blocks.size()) {
                       translating = false;
                       Toast.makeText(this, "الترجمة ما خداماش، نزّل اللغة من التطبيق أولا", Toast.LENGTH_LONG).show();
                   }
@@ -355,28 +355,37 @@ public class ScreenService extends Service {
     }
 
     private void addLabel(String ar, Rect box) {
-        int w = Math.min(box.width() + dp(20), width - dp(4));
+        int w = Math.min(box.width() + dp(12), width - dp(4));
+        int h = box.height() + dp(8);
 
         TextView tv = new TextView(this);
         tv.setText(ar);
         tv.setTextColor(Color.BLACK);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setTypeface(Typeface.DEFAULT);
         tv.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         tv.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_END);
         tv.setPadding(dp(6), dp(2), dp(6), dp(2));
-        tv.setLineSpacing(0, 1.05f);
+        tv.setLineSpacing(0, 1.0f);
 
-        float size = (box.height() / getResources().getDisplayMetrics().density) * 0.90f;
-        size = Math.max(15f, Math.min(30f, size));
+        float size = 20f;
         tv.setTextSize(size);
+        int wSpec = View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY);
+        int hSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+        tv.measure(wSpec, hSpec);
+        while (size > 11f && tv.getMeasuredHeight() > h) {
+            size -= 1f;
+            tv.setTextSize(size);
+            tv.measure(wSpec, hSpec);
+        }
 
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.argb(175, 255, 255, 255));
+        bg.setColor(Color.argb(245, 255, 255, 255));
         bg.setCornerRadius(dp(4));
+        bg.setStroke(dp(1), Color.argb(90, 0, 0, 0));
         tv.setBackground(bg);
 
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, -2);
-        lp.leftMargin = Math.max(0, Math.min(box.left - dp(10), width - w));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, h);
+        lp.leftMargin = Math.max(0, Math.min(box.left - dp(6), width - w));
         lp.topMargin = Math.max(0, box.top - dp(4));
         overlay.addView(tv, lp);
     }
