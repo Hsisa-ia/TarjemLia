@@ -6,6 +6,7 @@ import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
@@ -57,6 +58,8 @@ public class ScreenService extends Service {
     private ImageReader reader;
     private Translator translator;
     private TextToSpeech tts;
+    private final TextRecognizer recognizer =
+        TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
     private int width, height, density, statusBar;
     private boolean translating = false;
     private boolean voiceMode = false;
@@ -72,20 +75,16 @@ public class ScreenService extends Service {
         createNotification();
         int code = intent.getIntExtra("resultCode", 0);
         Intent data = intent.getParcelableExtra("data");
-        DisplayMetrics m = new DisplayMetrics();
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
-        wm.getDefaultDisplay().getRealMetrics(m);
-        width = m.widthPixels; height = m.heightPixels; density = m.densityDpi;
+        readSize();
         int resId = getResources().getIdentifier("status_bar_height", "dimen", "android");
         statusBar = resId > 0 ? getResources().getDimensionPixelSize(resId) : dp(24);
-        reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
         MediaProjectionManager mgr = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
         projection = mgr.getMediaProjection(code, data);
         projection.registerCallback(new MediaProjection.Callback() {
             public void onStop() { stopSelf(); }
         }, handler);
-        display = projection.createVirtualDisplay("Hsisa", width, height, density,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, handler);
+        startDisplay();
         TranslatorOptions o = new TranslatorOptions.Builder()
             .setSourceLanguage(TranslateLanguage.ENGLISH)
             .setTargetLanguage(TranslateLanguage.ARABIC).build();
@@ -111,6 +110,37 @@ public class ScreenService extends Service {
         showFloat();
         showVoiceBtn();
         return START_NOT_STICKY;
+    }
+
+    private void readSize() {
+        DisplayMetrics m = new DisplayMetrics();
+        wm.getDefaultDisplay().getRealMetrics(m);
+        width = m.widthPixels; height = m.heightPixels; density = m.densityDpi;
+    }
+
+    private void startDisplay() {
+        reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3);
+        display = projection.createVirtualDisplay("Hsisa", width, height, density,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, handler);
+    }
+
+    // ملي تدور الشاشة (الدخول للعبة بالعرض) كنعاودو التصوير بالمقاس الجديد
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        handler.postDelayed(this::resizeDisplay, 300);
+    }
+
+    // Android 14+ : ما يمكنش نعاودو createVirtualDisplay، كنبدلو غير المقاس
+    private void resizeDisplay() {
+        int oldW = width, oldH = height;
+        readSize();
+        if (display == null || (width == oldW && height == oldH)) return;
+        hideOverlay();
+        ImageReader old = reader;
+        reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3);
+        display.resize(width, height, density);
+        display.setSurface(reader.getSurface());
+        if (old != null) old.close();
     }
 
     private void createNotification() {
@@ -235,8 +265,8 @@ public class ScreenService extends Service {
             if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) latin++;
             else if (Character.isLetterOrDigit(c)) other++;
         }
-        if (latin < 3) return false;
-        return latin >= (latin + other) * 0.7f;
+        if (latin < 2) return false;
+        return latin >= (latin + other) * 0.5f;
     }
 
     private String cleanEnglish(Text.TextBlock block) {
@@ -254,10 +284,9 @@ public class ScreenService extends Service {
             Bitmap b = grab();
             if (b != null) {
                 reading = true;
-                int top = (int)(height * 0.50f);
-                Bitmap crop = Bitmap.createBitmap(b, 0, top, width, height - top);
-                TextRecognizer r = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
-                r.process(InputImage.fromBitmap(crop, 0))
+                int top = b.getHeight() / 2;
+                Bitmap crop = Bitmap.createBitmap(b, 0, top, b.getWidth(), b.getHeight() - top);
+                recognizer.process(InputImage.fromBitmap(crop, 0))
                  .addOnSuccessListener(t -> {
                      reading = false;
                      StringBuilder sb = new StringBuilder();
@@ -300,41 +329,50 @@ public class ScreenService extends Service {
         translating = true;
         floatBtn.setVisibility(View.GONE);
         voiceBtn.setVisibility(View.GONE);
-        handler.postDelayed(() -> {
-            Bitmap b = grab();
+        handler.postDelayed(() -> tryGrab(0), 400);
+    }
+
+    // فالألعاب التصويرة تقدر ما تجيش من أول مرة، كنعاودو حتى 6 مرات
+    private void tryGrab(int attempt) {
+        Bitmap b = grab();
+        if (b != null && b.getWidth() == width && b.getHeight() == height) {
             floatBtn.setVisibility(View.VISIBLE);
             if (voiceShown) voiceBtn.setVisibility(View.VISIBLE);
-            if (b == null) {
-                translating = false;
-                Toast.makeText(this, "ما قدرتش نصوّر الشاشة، عاود برك", Toast.LENGTH_SHORT).show();
-            } else recognize(b);
-        }, 400);
+            recognize(b);
+        } else if (attempt < 6) {
+            handler.postDelayed(() -> tryGrab(attempt + 1), 250);
+        } else {
+            floatBtn.setVisibility(View.VISIBLE);
+            if (voiceShown) voiceBtn.setVisibility(View.VISIBLE);
+            translating = false;
+            Toast.makeText(this, "ما قدرتش نصوّر الشاشة، عاود برك", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private Bitmap grab() {
+        if (reader == null) return null;
         Image img = reader.acquireLatestImage();
         if (img == null) return null;
         try {
+            int w = img.getWidth(), h = img.getHeight();
             Image.Plane pl = img.getPlanes()[0];
             ByteBuffer buf = pl.getBuffer();
             int ps = pl.getPixelStride(), rs = pl.getRowStride();
-            int pad = rs - ps * width;
-            Bitmap b = Bitmap.createBitmap(width + pad / ps, height, Bitmap.Config.ARGB_8888);
+            int pad = rs - ps * w;
+            Bitmap b = Bitmap.createBitmap(w + pad / ps, h, Bitmap.Config.ARGB_8888);
             b.copyPixelsFromBuffer(buf);
-            return Bitmap.createBitmap(b, 0, 0, width, height);
+            return Bitmap.createBitmap(b, 0, 0, w, h);
         } catch (Exception e) { return null; }
         finally { img.close(); }
     }
 
     private void recognize(Bitmap b) {
-        TextRecognizer r = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
-        r.process(InputImage.fromBitmap(b, 0))
+        recognizer.process(InputImage.fromBitmap(b, 0))
          .addOnSuccessListener(t -> {
              List<Text.TextBlock> blocks = new ArrayList<>();
              for (Text.TextBlock block : t.getTextBlocks()) {
                  Rect box = block.getBoundingBox();
-                 if (box != null && box.centerY() > Math.max(statusBar, dp(40))
-                         && box.height() > dp(10)
+                 if (box != null && box.height() > dp(7)
                          && !cleanEnglish(block).isEmpty())
                      blocks.add(block);
              }
@@ -354,7 +392,6 @@ public class ScreenService extends Service {
         final FrameLayout layer = new FrameLayout(this);
         overlay = layer;
 
-        // overlay قابل للمس: باش يبان أبيض كامل (Android 12+ كيرد اللي ما كيتلمسش شفاف)
         WindowManager.LayoutParams p = params(-1, -1, true);
         p.flags |= WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                  | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
@@ -366,7 +403,6 @@ public class ScreenService extends Service {
         wm.addView(layer, p);
         bringFloatFront();
 
-        // نتسناو حتى يترسم overlay ونعرفو البلاصة الحقيقية ديالو فالشاشة
         layer.post(() -> {
             final int[] origin = new int[2];
             layer.getLocationOnScreen(origin);
@@ -432,6 +468,9 @@ public class ScreenService extends Service {
         try { if (voiceBtn != null) wm.removeView(voiceBtn); } catch (Exception ignored) {}
         if (tts != null) { tts.stop(); tts.shutdown(); }
         if (display != null) display.release();
+        if (reader != null) reader.close();
         if (projection != null) projection.stop();
+        recognizer.close();
+        if (translator != null) translator.close();
     }
 }
