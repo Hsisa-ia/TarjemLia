@@ -242,17 +242,25 @@ public class ScreenService extends Service {
         tv.setTextColor(Color.BLACK);
         tv.setTypeface(Typeface.DEFAULT_BOLD);
         tv.setGravity(Gravity.CENTER);
-        float size = (box.height() / getResources().getDisplayMetrics().density) * 0.72f;
-        tv.setTextSize(Math.max(10f, Math.min(30f, size)));
-        tv.setPadding(dp(4), dp(1), dp(4), dp(1));
+        float size = (box.height() / getResources().getDisplayMetrics().density) * 0.95f;
+        size = Math.max(16f, Math.min(34f, size));
+        tv.setTextSize(size);
+        tv.setPadding(dp(6), dp(2), dp(6), dp(2));
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.argb(235, 255, 255, 255));
+        bg.setColor(Color.WHITE);
         bg.setCornerRadius(dp(4));
         tv.setBackground(bg);
-        int w = Math.max(box.width() + dp(10), dp(44));
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, -2);
-        lp.leftMargin = Math.max(0, Math.min(box.left - dp(5), width - w));
-        lp.topMargin = Math.max(0, box.top - dp(2));
+
+        float textW = tv.getPaint().measureText(ar) + dp(16);
+        int w = (int) Math.max(box.width() + dp(14), textW);
+        w = Math.min(w, width - dp(8));
+        int lines = Math.max(1, (int) Math.ceil(textW / w));
+        int lineH = (int) (size * getResources().getDisplayMetrics().scaledDensity * 1.35f);
+        int h = Math.max(box.height() + dp(8), lines * lineH + dp(6));
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, h);
+        lp.leftMargin = Math.max(0, Math.min(box.left - dp(7), width - w));
+        lp.topMargin = Math.max(0, box.top - dp(4));
         overlay.addView(tv, lp);
     }
 
