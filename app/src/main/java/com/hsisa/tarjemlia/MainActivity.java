@@ -155,10 +155,10 @@ public class MainActivity extends Activity {
             public void onProgress(int p){
                 runOnUiThread(()->status.setText("كيتنزّل Bergamot... "+p+"%"));
             }
-            public void onDone(boolean ok){
+            public void onDone(boolean ok,String error){
                 runOnUiThread(()->status.setText(ok
                     ? "✅ اللغة تنزلات، دابا تقدر تخدم بلا انترنت"
-                    : "❌ ما تنزلاتش، تأكد من الانترنت وعاود"));
+                    : "❌ الخطأ: "+error));
             }
         });
     }
@@ -191,9 +191,9 @@ public class MainActivity extends Activity {
     }
 
     public static class ModelDownloader {
-        public interface Callback{ void onProgress(int p); void onDone(boolean ok); }
+        public interface Callback{ void onProgress(int p); void onDone(boolean ok,String error); }
         private static final String BASE=
-            "https://storage.googleapis.com/bergamot-models-sandbox/0.3.4/enar/";
+            "https://huggingface.co/assafvayner/translatte-pair-models/resolve/main/en-ar/";
         public static final String[] FILES={
             "model.enar.intgemm.alphas.bin",
             "lex.50.50.enar.s2t.bin",
@@ -219,6 +219,9 @@ public class MainActivity extends Activity {
                     for(int i=0;i<FILES.length;i++){
                         HttpURLConnection con=(HttpURLConnection)new URL(BASE+FILES[i]).openConnection();
                         con.setRequestMethod("HEAD");
+                        con.setInstanceFollowRedirects(true);
+                        int code=con.getResponseCode();
+                        if(code!=200) throw new Exception(FILES[i]+" HTTP "+code);
                         sizes[i]=con.getContentLengthLong();
                         total+=sizes[i];
                         con.disconnect();
@@ -227,6 +230,7 @@ public class MainActivity extends Activity {
                         File out=new File(dir(c),FILES[i]);
                         if(out.exists()&&out.length()==sizes[i]){ done+=sizes[i]; continue; }
                         HttpURLConnection con=(HttpURLConnection)new URL(BASE+FILES[i]).openConnection();
+                        con.setInstanceFollowRedirects(true);
                         try(InputStream in=con.getInputStream();
                             FileOutputStream fos=new FileOutputStream(out)){
                             byte[] buf=new byte[8192]; int n;
@@ -236,8 +240,8 @@ public class MainActivity extends Activity {
                             }
                         }
                     }
-                    cb.onDone(isDownloaded(c));
-                }catch(Exception e){ cb.onDone(false); }
+                    cb.onDone(isDownloaded(c),null);
+                }catch(Exception e){ cb.onDone(false,e.getMessage()); }
             }).start();
         }
     }
