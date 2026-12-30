@@ -33,10 +33,6 @@ import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import com.google.mlkit.nl.translate.TranslateLanguage;
-import com.google.mlkit.nl.translate.Translation;
-import com.google.mlkit.nl.translate.Translator;
-import com.google.mlkit.nl.translate.TranslatorOptions;
 import com.google.mlkit.vision.common.InputImage;
 import com.google.mlkit.vision.text.Text;
 import com.google.mlkit.vision.text.TextRecognition;
@@ -56,7 +52,6 @@ public class ScreenService extends Service {
     private MediaProjection projection;
     private VirtualDisplay display;
     private ImageReader reader;
-    private Translator translator;
     private TextToSpeech tts;
     private final TextRecognizer recognizer =
         TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
@@ -85,10 +80,6 @@ public class ScreenService extends Service {
             public void onStop() { stopSelf(); }
         }, handler);
         startDisplay();
-        TranslatorOptions o = new TranslatorOptions.Builder()
-            .setSourceLanguage(TranslateLanguage.ENGLISH)
-            .setTargetLanguage(TranslateLanguage.ARABIC).build();
-        translator = Translation.getClient(o);
         tts = new TextToSpeech(this, status -> {
             if (status == TextToSpeech.SUCCESS) {
                 android.speech.tts.Voice best = null;
@@ -124,13 +115,11 @@ public class ScreenService extends Service {
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, handler);
     }
 
-    // ملي تدور الشاشة (الدخول للعبة بالعرض) كنعاودو التصوير بالمقاس الجديد
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         handler.postDelayed(this::resizeDisplay, 300);
     }
 
-    // Android 14+ : ما يمكنش نعاودو createVirtualDisplay، كنبدلو غير المقاس
     private void resizeDisplay() {
         int oldW = width, oldH = height;
         readSize();
@@ -298,11 +287,10 @@ public class ScreenService extends Service {
                      if (en.length() >= 4 && !en.equalsIgnoreCase(lastSpoken)
                              && !lastSpoken.toLowerCase().contains(en.toLowerCase())) {
                          lastSpoken = en;
-                         translator.translate(en)
-                           .addOnSuccessListener(ar -> {
-                               if (voiceMode && tts != null)
-                                   tts.speak(ar, TextToSpeech.QUEUE_ADD, null, "tarjama");
-                           });
+                         FoxletHelper.translate(this, en, ar -> {
+                             if (voiceMode && tts != null)
+                                 tts.speak(ar, TextToSpeech.QUEUE_ADD, null, "tarjama");
+                         }, () -> {});
                      }
                  })
                  .addOnFailureListener(e -> reading = false);
@@ -332,7 +320,6 @@ public class ScreenService extends Service {
         handler.postDelayed(() -> tryGrab(0), 400);
     }
 
-    // فالألعاب التصويرة تقدر ما تجيش من أول مرة، كنعاودو حتى 6 مرات
     private void tryGrab(int attempt) {
         Bitmap b = grab();
         if (b != null && b.getWidth() == width && b.getHeight() == height) {
@@ -406,22 +393,21 @@ public class ScreenService extends Service {
         layer.post(() -> {
             final int[] origin = new int[2];
             layer.getLocationOnScreen(origin);
-            final int[] done = {0};
-            for (Text.TextBlock block : blocks) {
-                Rect box = block.getBoundingBox();
-                translator.translate(cleanEnglish(block))
-                  .addOnSuccessListener(ar -> {
-                      if (overlay == layer && ar != null && !ar.trim().isEmpty())
-                          addLabel(ar.trim(), box, origin);
-                      if (++done[0] == blocks.size()) translating = false;
-                  })
-                  .addOnFailureListener(e -> {
-                      if (++done[0] == blocks.size()) {
-                          translating = false;
-                          Toast.makeText(this, "الترجمة ما خداماش، نزّل اللغة من التطبيق أولا", Toast.LENGTH_LONG).show();
-                      }
-                  });
-            }
+            List<String> texts = new ArrayList<>();
+            for (Text.TextBlock block : blocks) texts.add(cleanEnglish(block));
+            FoxletHelper.translateBatch(this, texts, ars -> {
+                if (overlay == layer) {
+                    for (int i = 0; i < blocks.size() && i < ars.size(); i++) {
+                        String ar = ars.get(i);
+                        if (ar != null && !ar.trim().isEmpty())
+                            addLabel(ar.trim(), blocks.get(i).getBoundingBox(), origin);
+                    }
+                }
+                translating = false;
+            }, () -> {
+                translating = false;
+                Toast.makeText(this, "الترجمة ما خداماش، نزّل اللغة من التطبيق أولا", Toast.LENGTH_LONG).show();
+            });
         });
     }
 
@@ -471,6 +457,5 @@ public class ScreenService extends Service {
         if (reader != null) reader.close();
         if (projection != null) projection.stop();
         recognizer.close();
-        if (translator != null) translator.close();
     }
 }
