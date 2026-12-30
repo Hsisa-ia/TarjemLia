@@ -17,16 +17,12 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.File;
-import java.io.FileOutputStream;
-import java.io.InputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
-
 public class MainActivity extends Activity {
     private TextView status;
     private Button modeGames, modeManhwa, modeBrowse;
     private String mode = "games";
+    private boolean modelReady = false;
+    private boolean downloading = false;
 
     private int dp(int v){ return (int)(v*getResources().getDisplayMetrics().density); }
     private GradientDrawable bg(String c,int r){
@@ -117,16 +113,15 @@ public class MainActivity extends Activity {
         start.setOnClickListener(v->startCapture());
         root.addView(start);
 
-        status=txt(ModelDownloader.isDownloaded(this)
-            ? "✅ اللغة منزلة، تقدر تخدم بلا انترنت"
-            : "أولا نزّل اللغة، من بعد برك على الدائرة",14,"#6B7280",false);
+        status=txt("كنتحقق من اللغة...",14,"#6B7280",false);
         status.setGravity(Gravity.CENTER); status.setPadding(0,0,0,dp(22));
         root.addView(status);
+        checkModel();
 
         TextView before=txt("قبل ما تبدا",18,"#111827",true);
         before.setPadding(0,0,0,dp(12)); root.addView(before);
 
-        Button download=card("⬇️  نزّل اللغة","Bergamot English > العربية، مرة وحدة بالانترنت");
+        Button download=card("⬇️  نزّل اللغة","Foxlet English > العربية، مرة وحدة بالانترنت");
         download.setOnClickListener(v->downloadModel()); root.addView(download);
 
         Button overlay=card("🫧  إذن الزر العائم","سمح للتطبيق يبان فوق الشاشة");
@@ -145,27 +140,38 @@ public class MainActivity extends Activity {
         setContentView(scroll);
     }
 
-    private void downloadModel(){
-        if(ModelDownloader.isDownloaded(this)){
-            status.setText("✅ اللغة ديجا منزلة، تقدر تخدم بلا انترنت");
-            return;
-        }
-        status.setText("كيتنزّل Bergamot... 0%");
-        ModelDownloader.download(this,new ModelDownloader.Callback(){
-            public void onProgress(int p){
-                runOnUiThread(()->status.setText("كيتنزّل Bergamot... "+p+"%"));
-            }
-            public void onDone(boolean ok,String error){
-                runOnUiThread(()->status.setText(ok
-                    ? "✅ اللغة تنزلات، دابا تقدر تخدم بلا انترنت"
-                    : "❌ الخطأ: "+error));
-            }
+    private void checkModel(){
+        FoxletHelper.isDownloaded(this, ok -> {
+            modelReady = ok;
+            if(status != null) status.setText(ok
+                ? "✅ اللغة منزلة، تقدر تخدم بلا انترنت"
+                : "أولا نزّل اللغة، من بعد برك على الدائرة");
         });
     }
 
+    private void downloadModel(){
+        if(modelReady){
+            status.setText("✅ اللغة ديجا منزلة، تقدر تخدم بلا انترنت");
+            return;
+        }
+        if(downloading) return;
+        downloading = true;
+        status.setText("كيتنزّل Foxlet... 0%");
+        FoxletHelper.download(this,
+            p -> status.setText("كيتنزّل Foxlet... "+p+"%"),
+            ok -> {
+                downloading = false;
+                modelReady = ok;
+                status.setText(ok
+                    ? "✅ اللغة تنزلات، دابا تقدر تخدم بلا انترنت"
+                    : "❌ ما قدرش ينزّل اللغة، تأكد من الانترنت وعاود");
+            });
+    }
+
     private void startCapture(){
-        if(!ModelDownloader.isDownloaded(this)){
+        if(!modelReady){
             Toast.makeText(this,"نزّل اللغة أولا",Toast.LENGTH_LONG).show();
+            checkModel();
             return;
         }
         if(!Settings.canDrawOverlays(this)){
@@ -187,62 +193,6 @@ public class MainActivity extends Activity {
             else startService(service);
             Toast.makeText(this,"الزر العائم بان، خرج لأي تطبيق وبرك عليه",Toast.LENGTH_LONG).show();
             moveTaskToBack(true);
-        }
-    }
-
-    public static class ModelDownloader {
-        public interface Callback{ void onProgress(int p); void onDone(boolean ok,String error); }
-        private static final String BASE=
-            "https://huggingface.co/assafvayner/translatte-pair-models/resolve/main/en-ar/";
-        public static final String[] FILES={
-            "model.enar.intgemm.alphas.bin",
-            "lex.50.50.enar.s2t.bin",
-            "vocab.enar.spm"
-        };
-        public static File dir(android.content.Context c){
-            File d=new File(c.getFilesDir(),"bergamot/enar");
-            if(!d.exists()) d.mkdirs();
-            return d;
-        }
-        public static boolean isDownloaded(android.content.Context c){
-            for(String f:FILES){
-                File file=new File(dir(c),f);
-                if(!file.exists()||file.length()<1000) return false;
-            }
-            return true;
-        }
-        public static void download(android.content.Context c,Callback cb){
-            new Thread(()->{
-                try{
-                    long total=0,done=0;
-                    long[] sizes=new long[FILES.length];
-                    for(int i=0;i<FILES.length;i++){
-                        HttpURLConnection con=(HttpURLConnection)new URL(BASE+FILES[i]).openConnection();
-                        con.setRequestMethod("HEAD");
-                        con.setInstanceFollowRedirects(true);
-                        int code=con.getResponseCode();
-                        if(code!=200) throw new Exception(FILES[i]+" HTTP "+code);
-                        sizes[i]=con.getContentLengthLong();
-                        total+=sizes[i];
-                        con.disconnect();
-                    }
-                    for(int i=0;i<FILES.length;i++){
-                        File out=new File(dir(c),FILES[i]);
-                        if(out.exists()&&out.length()==sizes[i]){ done+=sizes[i]; continue; }
-                        HttpURLConnection con=(HttpURLConnection)new URL(BASE+FILES[i]).openConnection();
-                        con.setInstanceFollowRedirects(true);
-                        try(InputStream in=con.getInputStream();
-                            FileOutputStream fos=new FileOutputStream(out)){
-                            byte[] buf=new byte[8192]; int n;
-                            while((n=in.read(buf))!=-1){
-                                fos.write(buf,0,n); done+=n;
-                                cb.onProgress((int)(done*100/total));
-                            }
-                        }
-                    }
-                    cb.onDone(isDownloaded(c),null);
-                }catch(Exception e){ cb.onDone(false,e.getMessage()); }
-            }).start();
         }
     }
 }
